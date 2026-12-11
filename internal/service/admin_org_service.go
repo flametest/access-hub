@@ -166,6 +166,15 @@ func (s *adminOrgServiceImpl) AddMember(ctx context.Context, actor *AdminActor, 
 	default:
 		return nil, verrors.BadRequestError("email or user_id is required")
 	}
+	if user.Status != domain.UserStatusActive {
+		return nil, verrors.ForbiddenError("user is disabled")
+	}
+	// Org membership is reachable from the portal identity; an email that was
+	// merely typed into the registration form must not grant it until the
+	// mailbox owner proves control.
+	if !identityBindableByEmail(ctx, s.c, user) {
+		return nil, refuseUnverifiedBinding()
+	}
 	if err := s.c.OrgMemberRepo().Upsert(ctx, org.Id, user.Id, req.OrgRole); err != nil {
 		return nil, verrors.Wrap(err, "add org member")
 	}

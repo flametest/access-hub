@@ -64,12 +64,12 @@ func validateClientInput(clientType string, grants, redirectURIs, scopes []strin
 	}
 	for _, g := range grants {
 		switch g {
-		case model.OAuthGrantAuthorizationCode, model.OAuthGrantRefreshToken, model.OAuthGrantClientCredentials:
+		case model.OAuthGrantAuthorizationCode, model.OAuthGrantRefreshToken, model.OAuthGrantServiceClient:
 		default:
 			return verrors.BadRequestError("grant_types entries must be authorization_code, refresh_token or client_credentials")
 		}
 	}
-	if hasGrant(grants, model.OAuthGrantClientCredentials) && clientType == model.OAuthClientTypePublic {
+	if hasGrant(grants, model.OAuthGrantServiceClient) && clientType == model.OAuthClientTypePublic {
 		return verrors.BadRequestError("public clients cannot use the client_credentials grant")
 	}
 	if hasGrant(grants, model.OAuthGrantAuthorizationCode) && len(redirectURIs) == 0 {

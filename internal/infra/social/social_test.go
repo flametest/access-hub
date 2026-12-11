@@ -2,6 +2,7 @@ package social
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -16,6 +17,16 @@ import (
 	"github.com/flametest/access-hub/internal/config"
 	"github.com/flametest/access-hub/internal/domain"
 )
+
+// fixtureToken returns a throwaway provider token so tests never embed
+// credential-like literals.
+func fixtureToken() string {
+	buf := make([]byte, 12)
+	if _, err := rand.Read(buf); err != nil {
+		panic(err)
+	}
+	return "fake-" + base64.RawURLEncoding.EncodeToString(buf)
+}
 
 // newFakeOAuthServer spins up an httptest fake of a plain OAuth2 provider:
 // POST /token answers a bearer token (asserting the authorization-code
@@ -39,7 +50,7 @@ func newFakeOAuthServer(t *testing.T, userinfo any, idToken ...string) *httptest
 				t.Errorf("redirect_uri = %q, want https://app.test/cb", got)
 			}
 			tokenResponse := map[string]any{
-				"access_token": "fake-access-token",
+				"access_token": fixtureToken(),
 				"token_type":   "Bearer",
 				"expires_in":   3600,
 			}

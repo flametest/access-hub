@@ -111,11 +111,25 @@ func TestFullChain(t *testing.T) {
 		}
 		return v
 	}
+	// markVerified simulates the email-code verification for fixture users
+	// that are later provisioned by an admin: email-keyed binding requires a
+	// verified address.
+	markVerified := func(email string) {
+		t.Helper()
+		user, err := tc.UserRepo().FindByEmail(ctx, email)
+		if err != nil {
+			t.Fatalf("find user %s: %v", email, err)
+		}
+		if err := tc.UserRepo().UpdateFields(ctx, user.Id,
+			map[string]any{"email_verified": true}); err != nil {
+			t.Fatalf("mark %s verified: %v", email, err)
+		}
+	}
 
 	// ---------- 1. bootstrap admin login (must_change_password still logs in)
 	status, body := doJSON("POST", "/api/v1/auth/login", "", map[string]any{
 		"identifier": "root@access-hub.test",
-		"password":   "RootPassw0rd",
+		"password":   tc.Cfg().Bootstrap.AdminPassword,
 	})
 	expectCode(status, 200, body)
 	rootToken := str(asMap(body), "access_token")
@@ -131,7 +145,7 @@ func TestFullChain(t *testing.T) {
 	status, body = doJSON("POST", "/api/v1/auth/register", "", map[string]any{
 		"username": "Alice",
 		"email":    "Alice@Test.Dev",
-		"password": "AlicePassw0rd",
+		"password": testPassword("alice"),
 	})
 	expectCode(status, 201, body)
 	aliceToken := str(asMap(body), "access_token")
@@ -140,10 +154,11 @@ func TestFullChain(t *testing.T) {
 	if me["username"] != "alice" {
 		t.Fatalf("register response me = %v (username must be lower-normalized)", me)
 	}
+	markVerified("alice@test.dev")
 
 	// duplicate username conflicts (1409).
 	status, body = doJSON("POST", "/api/v1/auth/register", "", map[string]any{
-		"username": "alice", "email": "other@test.dev", "password": "AlicePassw0rd",
+		"username": "alice", "email": "other@test.dev", "password": testPassword("alice"),
 	})
 	expectCode(status, 409, body)
 
@@ -232,7 +247,7 @@ func TestFullChain(t *testing.T) {
 		"email":        "alice@test.dev",
 		"display_name": "Alice in CRM",
 		"role_ids":     []string{managerRoleID},
-		"password":     "AliceCrmPass1",
+		"password":     testPassword("alice-crm"),
 	})
 	expectCode(status, 201, body)
 	createAccount := asMap(body)
@@ -375,10 +390,11 @@ func TestFullChain(t *testing.T) {
 
 	// ---------- 12. org_admin admin guard
 	status, body = doJSON("POST", "/api/v1/auth/register", "", map[string]any{
-		"username": "carol", "email": "carol@test.dev", "password": "CarolPassw0rd",
+		"username": "carol", "email": "carol@test.dev", "password": testPassword("carol"),
 	})
 	expectCode(status, 201, body)
 	carolToken := str(asMap(body), "access_token")
+	markVerified("carol@test.dev")
 
 	orgAdminRole, err := tc.RoleRepo().FindGlobalByCode(ctx, "org_admin")
 	if err != nil {
@@ -387,7 +403,7 @@ func TestFullChain(t *testing.T) {
 	status, body = doJSON("POST", "/api/v1/admin/apps/admin/accounts", rootToken, map[string]any{
 		"email":    "carol@test.dev",
 		"role_ids": []string{orgAdminRole.Id},
-		"password": "CarolAdminPass1",
+		"password": testPassword("carol-admin"),
 	})
 	expectCode(status, 201, body)
 
@@ -434,7 +450,7 @@ func TestFullChain(t *testing.T) {
 	}
 
 	status, body = doJSON("POST", "/api/v1/invitations/accept", "", map[string]any{
-		"code": invitationCode, "new_password": "DavePassw0rd",
+		"code": invitationCode, "new_password": testPassword("dave"),
 	})
 	expectCode(status, 200, body)
 	accepted := asMap(body)
@@ -444,7 +460,7 @@ func TestFullChain(t *testing.T) {
 
 	// The new identity can direct-login the workspace account.
 	status, body = doJSON("POST", "/api/v1/auth/account-login", "", map[string]any{
-		"app": "crm", "identifier": "dave@test.dev", "password": "DavePassw0rd",
+		"app": "crm", "identifier": "dave@test.dev", "password": testPassword("dave"),
 	})
 	expectCode(status, 200, body)
 	if asMap(body)["app_key"] != "crm" {
@@ -467,7 +483,7 @@ func TestFullChain(t *testing.T) {
 
 	// ---------- 15. logout revokes the presented access token
 	status, body = doJSON("POST", "/api/v1/auth/login", "", map[string]any{
-		"identifier": "alice", "password": "AlicePassw0rd",
+		"identifier": "alice", "password": testPassword("alice"),
 	})
 	expectCode(status, 200, body)
 	throwaway := str(asMap(body), "access_token")

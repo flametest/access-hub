@@ -35,6 +35,13 @@ type EmailLoginReq struct {
 	Code  string `json:"code" validate:"required,len=6"`
 }
 
+// VerifyEmailReq is the body of POST /api/v1/auth/email/verify. It consumes a
+// "register" purpose code for the signed-in identity.
+type VerifyEmailReq struct {
+	Email string `json:"email" validate:"required,email,max=255"`
+	Code  string `json:"code" validate:"required,len=6"`
+}
+
 // PasswordSetReq is the body of POST /api/v1/auth/password/set (first-time
 // password for auto-provisioned identities).
 type PasswordSetReq struct {

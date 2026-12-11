@@ -29,9 +29,9 @@ const (
 	kvEmailCodePrefix  = "email:code:"
 	kvEmailAttPrefix   = "email:code:att:"
 
-	// EmailCodePurposeSetPassword is the purpose for first-time identity
-	// password codes (auto-provisioned identities).
-	EmailCodePurposeSetPassword = "set_password"
+	// EmailCodePurposeClaim is the purpose for first-time identity credential
+	// codes (auto-provisioned identities claiming their portal identity).
+	EmailCodePurposeClaim = "claim"
 )
 
 // AuthService implements the public authentication endpoints.
@@ -43,6 +43,10 @@ type AuthService interface {
 	AccountLogin(ctx context.Context, req *dto.AccountLoginReq, device, ip string) (*dto.AccountTokenResp, error)
 	SendEmailCode(ctx context.Context, req *dto.SendEmailCodeReq, ip string) error
 	EmailLogin(ctx context.Context, req *dto.EmailLoginReq, device, ip string) (*dto.LoginResp, error)
+	// VerifyEmail consumes a "register" email code for the signed-in
+	// identity. Requiring a live session keeps the code from verifying an
+	// identity somebody else created for the address.
+	VerifyEmail(ctx context.Context, userID string, req *dto.VerifyEmailReq) error
 	PasswordSet(ctx context.Context, req *dto.PasswordSetReq) error
 	PasswordReset(ctx context.Context, req *dto.PasswordResetReq) error
 	AccountActivate(ctx context.Context, req *dto.AccountActivateReq) (*dto.AccountActivateResp, error)
@@ -108,6 +112,9 @@ func (s *authServiceImpl) Register(ctx context.Context, req *dto.RegisterReq, de
 	if err := s.c.UserRepo().Create(ctx, user); err != nil {
 		return nil, verrors.Wrap(err, "create user")
 	}
+	// Send the address-verification code. Best-effort: a mail outage must not
+	// undo a created identity; the client can request a resend.
+	_ = s.SendEmailCode(ctx, &dto.SendEmailCodeReq{Email: email, Purpose: "register"}, ip)
 	// Register is exempt from the 2FA challenge: the identity is brand new
 	// and cannot have a confirmed TOTP enrollment yet.
 	pair, err := s.token.IdentityPair(ctx, user, device, ip)
@@ -375,6 +382,22 @@ func (s *authServiceImpl) EmailLogin(ctx context.Context, req *dto.EmailLoginReq
 	if user.Status != domain.UserStatusActive {
 		return nil, verrors.ForbiddenError("account disabled")
 	}
+	// An email code proves mailbox control. If the address was registered but
+	// never verified, this is the recovery path for its real owner: claim the
+	// identity, discarding any password/social/TOTP installed before the
+	// proof so a squatter cannot keep access (or strand the owner behind
+	// their TOTP challenge).
+	if !user.EmailVerified {
+		if err := claimUnverifiedIdentity(ctx, s.c, user, claimOptions{}); err != nil {
+			return nil, verrors.Wrap(err, "claim unverified identity")
+		}
+		writeAudit(ctx, s.c, ActorIdentity, user.Id, nil, AuditIdentityClaimed, "user", user.Id,
+			map[string]any{"via": "email_code"}, ip, device)
+		user, err = s.c.UserRepo().FindByID(ctx, user.Id)
+		if err != nil {
+			return nil, verrors.Wrap(err, "reload claimed identity")
+		}
+	}
 	s.clearLoginFailures(ctx, keys)
 	_ = s.c.UserRepo().TouchLastLogin(ctx, user.Id, time.Now())
 	// Same 2FA challenge as the password login (existing identities only;
@@ -393,6 +416,33 @@ func (s *authServiceImpl) EmailLogin(ctx context.Context, req *dto.EmailLoginReq
 	writeAudit(ctx, s.c, ActorIdentity, user.Id, nil, AuditLoginSuccess, "user", user.Id,
 		map[string]any{"via": "email_code"}, ip, device)
 	return toLoginResp(pair, device, ip), nil
+}
+
+// VerifyEmail consumes a "register" verification code for the signed-in
+// identity. The session requirement is deliberate: a code alone proves the
+// mailbox, but only the registrant holds the session that created the
+// identity, so the address cannot be verified from under somebody else.
+func (s *authServiceImpl) VerifyEmail(ctx context.Context, userID string, req *dto.VerifyEmailReq) error {
+	email := normalizeEmail(req.Email)
+	user, err := s.c.UserRepo().FindByID(ctx, userID)
+	if err != nil {
+		return verrors.UnauthorizedError("identity not found")
+	}
+	if normalizeEmail(user.Email) != email {
+		return verrors.ForbiddenError("verification email does not match the signed-in identity")
+	}
+	if user.EmailVerified {
+		return nil
+	}
+	if err := s.checkEmailCode(ctx, "register", email, req.Code); err != nil {
+		return err
+	}
+	if err := s.c.UserRepo().UpdateFields(ctx, user.Id, map[string]any{"email_verified": true}); err != nil {
+		return verrors.Wrap(err, "mark email verified")
+	}
+	writeAudit(ctx, s.c, ActorIdentity, user.Id, nil, AuditIdentityVerified, "user", user.Id,
+		map[string]any{"via": "email_code"}, "", "")
+	return nil
 }
 
 // Login2FA completes the 2FA login challenge: the short-lived mfa_token from
@@ -443,7 +493,7 @@ func (s *authServiceImpl) Login2FA(ctx context.Context, req *dto.Login2FAReq, de
 
 func (s *authServiceImpl) PasswordSet(ctx context.Context, req *dto.PasswordSetReq) error {
 	email := normalizeEmail(req.Email)
-	if err := s.checkEmailCode(ctx, EmailCodePurposeSetPassword, email, req.Code); err != nil {
+	if err := s.checkEmailCode(ctx, EmailCodePurposeClaim, email, req.Code); err != nil {
 		return err
 	}
 	user, err := s.c.UserRepo().FindByEmail(ctx, email)
@@ -452,6 +502,16 @@ func (s *authServiceImpl) PasswordSet(ctx context.Context, req *dto.PasswordSetR
 	}
 	if user.PasswordHash != nil && *user.PasswordHash != "" {
 		return verrors.ConflictError("password already set, use password reset instead")
+	}
+	// The set-password code proves mailbox control. If the identity is still
+	// unverified, claim it so any pre-proof bindings (social links, TOTP)
+	// cannot survive alongside the new credential.
+	if !user.EmailVerified {
+		if err := claimUnverifiedIdentity(ctx, s.c, user, claimOptions{}); err != nil {
+			return verrors.Wrap(err, "claim unverified identity")
+		}
+		writeAudit(ctx, s.c, ActorIdentity, user.Id, nil, AuditIdentityClaimed, "user", user.Id,
+			map[string]any{"via": "set_password"}, "", "")
 	}
 	if err := password.ValidatePolicy(req.NewPassword); err != nil {
 		return err
@@ -480,6 +540,16 @@ func (s *authServiceImpl) PasswordReset(ctx context.Context, req *dto.PasswordRe
 	user, err := s.c.UserRepo().FindByEmail(ctx, email)
 	if err != nil {
 		return verrors.NotFoundError("no account for this email")
+	}
+	// A reset code is the mailbox owner's recovery authority: claim an
+	// unverified identity so a squatter's password/social/TOTP cannot coexist
+	// with the owner's new password.
+	if !user.EmailVerified {
+		if err := claimUnverifiedIdentity(ctx, s.c, user, claimOptions{}); err != nil {
+			return verrors.Wrap(err, "claim unverified identity")
+		}
+		writeAudit(ctx, s.c, ActorIdentity, user.Id, nil, AuditIdentityClaimed, "user", user.Id,
+			map[string]any{"via": "password_reset"}, "", "")
 	}
 	if err := password.ValidatePolicy(req.NewPassword); err != nil {
 		return err

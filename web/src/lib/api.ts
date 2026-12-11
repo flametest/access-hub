@@ -25,6 +25,7 @@ import type {
   RegisterReq,
   ResetPasswordReq,
   SendEmailCodeReq,
+  VerifyEmailReq,
   SessionItem,
   SignInMethod,
   SocialCompleteResult,
@@ -258,6 +259,10 @@ export function isForbidden(err: unknown): boolean {
 export const api = {
   register: (body: RegisterReq): Promise<TokenPair> =>
     request<TokenPair>("/auth/register", { method: "POST", body, auth: false }),
+
+  /** Verify the signed-in identity's email with the "register" purpose code. */
+  verifyEmail: (body: VerifyEmailReq): Promise<void> =>
+    request<void>("/auth/email/verify", { method: "POST", body }),
 
   /**
    * Password login. When the identity has TOTP 2FA enabled the response is a

@@ -25,7 +25,13 @@ export interface LoginReq {
 
 export interface SendEmailCodeReq {
   email: string;
-  purpose: "reset";
+  purpose: "reset" | "register" | "login";
+}
+
+/** POST /auth/email/verify — consumes a "register" code for the signed-in identity. */
+export interface VerifyEmailReq {
+  email: string;
+  code: string;
 }
 
 export interface ResetPasswordReq {
@@ -89,6 +95,8 @@ export interface Me {
   id: string;
   username: string;
   email: string;
+  /** The address has been proven (email code / provider claim). */
+  email_verified: boolean;
   nickname: string;
   avatar_url?: string | null;
   status: string;

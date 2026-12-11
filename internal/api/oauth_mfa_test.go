@@ -70,7 +70,7 @@ func newOAuthEnv(t *testing.T) *oauthEnv {
 
 	// Bootstrap admin login.
 	status, body := env.doJSON("POST", "/api/v1/auth/login", "", map[string]any{
-		"identifier": "root@access-hub.test", "password": "RootPassw0rd",
+		"identifier": "root@access-hub.test", "password": tc.Cfg().Bootstrap.AdminPassword,
 	})
 	if status != 200 {
 		t.Fatalf("root login: %d %v", status, body)
@@ -179,6 +179,17 @@ func (e *oauthEnv) registerIdentity(username, email, password string) string {
 	})
 	if status != 201 {
 		e.t.Fatalf("register %s: %d %v", username, status, body)
+	}
+	// Fixture: these tests exercise provisioned/merged identities, not the
+	// unverified-registration path, and email-keyed provisioning now requires
+	// a verified address. Mark it verified as the email-code flow would.
+	user, err := e.tc.UserRepo().FindByEmail(context.Background(), email)
+	if err != nil {
+		e.t.Fatalf("find registered user %s: %v", email, err)
+	}
+	if err := e.tc.UserRepo().UpdateFields(context.Background(), user.Id,
+		map[string]any{"email_verified": true}); err != nil {
+		e.t.Fatalf("mark %s verified: %v", email, err)
 	}
 	return e.str(body, "access_token")
 }
@@ -321,7 +332,7 @@ func (e *oauthEnv) verifyRS256(token string) jwt.MapClaims {
 
 func TestTwoFactorFlow(t *testing.T) {
 	env := newOAuthEnv(t)
-	alice := env.registerIdentity("alice2fa", "alice2fa@test.dev", "AlicePassw0rd")
+	alice := env.registerIdentity("alice2fa", "alice2fa@test.dev", testPassword("alice"))
 
 	// Status starts disabled.
 	status, body := env.doJSON("GET", "/api/v1/me/2fa/status", alice, nil)
@@ -384,7 +395,7 @@ func TestTwoFactorFlow(t *testing.T) {
 
 	// Login now returns the challenge instead of tokens.
 	status, body = env.doJSON("POST", "/api/v1/auth/login", "", map[string]any{
-		"identifier": "alice2fa@test.dev", "password": "AlicePassw0rd",
+		"identifier": "alice2fa@test.dev", "password": testPassword("alice"),
 	})
 	if status != 200 {
 		t.Fatalf("mfa login: %d %v", status, body)
@@ -423,7 +434,7 @@ func TestTwoFactorFlow(t *testing.T) {
 	// as a replay (matched step == last_used_step); the next step's code
 	// passes (the ±1 window includes it).
 	status, body2 := env.doJSON("POST", "/api/v1/auth/login", "", map[string]any{
-		"identifier": "alice2fa@test.dev", "password": "AlicePassw0rd",
+		"identifier": "alice2fa@test.dev", "password": testPassword("alice"),
 	})
 	if status != 200 {
 		t.Fatalf("second mfa login: %d %v", status, body2)
@@ -452,7 +463,7 @@ func TestTwoFactorFlow(t *testing.T) {
 
 	// A backup code works exactly once.
 	status, body = env.doJSON("POST", "/api/v1/auth/login", "", map[string]any{
-		"identifier": "alice2fa@test.dev", "password": "AlicePassw0rd",
+		"identifier": "alice2fa@test.dev", "password": testPassword("alice"),
 	})
 	mfaToken = env.str(body, "mfa_token")
 	backupCode := backupCodes[0].(string)
@@ -464,7 +475,7 @@ func TestTwoFactorFlow(t *testing.T) {
 	}
 	// Same backup code again -> rejected.
 	status, body = env.doJSON("POST", "/api/v1/auth/login", "", map[string]any{
-		"identifier": "alice2fa@test.dev", "password": "AlicePassw0rd",
+		"identifier": "alice2fa@test.dev", "password": testPassword("alice"),
 	})
 	mfaToken = env.str(body, "mfa_token")
 	status, _ = env.doJSON("POST", "/api/v1/auth/login/2fa", "", map[string]any{
@@ -475,11 +486,11 @@ func TestTwoFactorFlow(t *testing.T) {
 	}
 
 	// Disable requires the correct password (403 otherwise).
-	status, _ = env.doJSON("POST", "/api/v1/me/2fa/disable", alice, map[string]any{"password": "WrongPassw0rd"})
+	status, _ = env.doJSON("POST", "/api/v1/me/2fa/disable", alice, map[string]any{"password": testPassword("wrong")})
 	if status != 403 {
 		t.Fatalf("disable with wrong password must 403, got %d", status)
 	}
-	status, _ = env.doJSON("POST", "/api/v1/me/2fa/disable", alice, map[string]any{"password": "AlicePassw0rd"})
+	status, _ = env.doJSON("POST", "/api/v1/me/2fa/disable", alice, map[string]any{"password": testPassword("alice")})
 	if status != 200 {
 		t.Fatalf("disable: %d", status)
 	}
@@ -490,7 +501,7 @@ func TestTwoFactorFlow(t *testing.T) {
 
 	// Plain login works again (no challenge).
 	status, body = env.doJSON("POST", "/api/v1/auth/login", "", map[string]any{
-		"identifier": "alice2fa@test.dev", "password": "AlicePassw0rd",
+		"identifier": "alice2fa@test.dev", "password": testPassword("alice"),
 	})
 	if status != 200 || env.str(body, "access_token") == "" {
 		t.Fatalf("login after disable must issue tokens directly: %d %v", status, body)
@@ -543,9 +554,9 @@ func TestOAuthOIDCCodeFlow(t *testing.T) {
 
 	// Provision alice's CRM account with the manager role (workspace
 	// resolution path: the identity's unique existing account in the app).
-	alice := env.registerIdentity("aliceoidc", "aliceoidc@test.dev", "AlicePassw0rd")
+	alice := env.registerIdentity("aliceoidc", "aliceoidc@test.dev", testPassword("alice"))
 	status, body := env.doJSON("POST", "/api/v1/admin/apps/crm/accounts", env.rootToken, map[string]any{
-		"email": "aliceoidc@test.dev", "role_ids": []string{roleID}, "password": "AliceCrmPass1",
+		"email": "aliceoidc@test.dev", "role_ids": []string{roleID}, "password": testPassword("alice-crm"),
 	})
 	if status != 201 {
 		t.Fatalf("provision account: %d %v", status, body)
@@ -770,9 +781,9 @@ func TestOAuthOIDCCodeFlow(t *testing.T) {
 func TestOAuthRefreshClientAuthAndSubjectStatus(t *testing.T) {
 	env := newOAuthEnv(t)
 	roleID := env.createAppWithRole("crmra")
-	alice := env.registerIdentity("alicera", "alicera@test.dev", "AlicePassw0rd")
+	alice := env.registerIdentity("alicera", "alicera@test.dev", testPassword("alice"))
 	status, body := env.doJSON("POST", "/api/v1/admin/apps/crmra/accounts", env.rootToken, map[string]any{
-		"email": "alicera@test.dev", "role_ids": []string{roleID}, "password": "AliceCrmPass1",
+		"email": "alicera@test.dev", "role_ids": []string{roleID}, "password": testPassword("alice-crm"),
 	})
 	if status != 201 {
 		t.Fatalf("provision account: %d %v", status, body)
@@ -883,11 +894,11 @@ func TestOAuthRefreshClientAuthAndSubjectStatus(t *testing.T) {
 func TestOAuthRefreshReuseRevokesOnlyTheTokenFamily(t *testing.T) {
 	env := newOAuthEnv(t)
 	roleID := env.createAppWithRole("crmr")
-	alice := env.registerIdentity("alicefam", "alicefam@test.dev", "AlicePassw0rd")
-	bob := env.registerIdentity("bobfam", "bobfam@test.dev", "BobPassw0rd1")
+	alice := env.registerIdentity("alicefam", "alicefam@test.dev", testPassword("alice"))
+	bob := env.registerIdentity("bobfam", "bobfam@test.dev", testPassword("bob"))
 	for _, u := range []struct{ email string }{{"alicefam@test.dev"}, {"bobfam@test.dev"}} {
 		status, body := env.doJSON("POST", "/api/v1/admin/apps/crmr/accounts", env.rootToken, map[string]any{
-			"email": u.email, "role_ids": []string{roleID}, "password": "CrmPassw0rd1",
+			"email": u.email, "role_ids": []string{roleID}, "password": testPassword("crm"),
 		})
 		if status != 201 {
 			t.Fatalf("provision account %s: %d %v", u.email, status, body)
@@ -1037,7 +1048,7 @@ func TestOAuthClientCredentials(t *testing.T) {
 func TestOAuthBrowserAuthorize(t *testing.T) {
 	env := newOAuthEnv(t)
 	env.createAppWithRole("crm")
-	alice := env.registerIdentity("alicebrowser", "alicebrowser@test.dev", "AlicePassw0rd")
+	alice := env.registerIdentity("alicebrowser", "alicebrowser@test.dev", testPassword("alice"))
 	clientID, _ := env.createOAuthClient("crm", "CRM Web", "confidential", []string{"authorization_code"})
 
 	authorizeQuery := url.Values{
@@ -1100,11 +1111,11 @@ func TestOAuthBrowserAuthorize(t *testing.T) {
 func TestDisableAndTransferConvergeSessions(t *testing.T) {
 	env := newOAuthEnv(t)
 	roleID := env.createAppWithRole("crmc")
-	alice := env.registerIdentity("aliceconv", "aliceconv@test.dev", "AlicePassw0rd")
+	alice := env.registerIdentity("aliceconv", "aliceconv@test.dev", testPassword("alice"))
 	// bob is only the transfer target; the API matches by email.
-	_ = env.registerIdentity("bobconv", "bobconv@test.dev", "BobPassw0rd1")
+	_ = env.registerIdentity("bobconv", "bobconv@test.dev", testPassword("bob"))
 	status, body := env.doJSON("POST", "/api/v1/admin/apps/crmc/accounts", env.rootToken, map[string]any{
-		"email": "aliceconv@test.dev", "role_ids": []string{roleID}, "password": "CrmPassw0rd1",
+		"email": "aliceconv@test.dev", "role_ids": []string{roleID}, "password": testPassword("crm"),
 	})
 	if status != 201 {
 		t.Fatalf("provision account: %d %v", status, body)
@@ -1205,7 +1216,7 @@ func TestDisableAndTransferConvergeSessions(t *testing.T) {
 func TestBrowserAuthorizeRejectsLoggedOutOrDisabledCaller(t *testing.T) {
 	env := newOAuthEnv(t)
 	env.createAppWithRole("crmb")
-	alice := env.registerIdentity("alicebo", "alicebo@test.dev", "AlicePassw0rd")
+	alice := env.registerIdentity("alicebo", "alicebo@test.dev", testPassword("alice"))
 	uid, err := env.tc.UserRepo().FindByEmail(context.Background(), "alicebo@test.dev")
 	if err != nil {
 		t.Fatalf("find user: %v", err)
@@ -1270,7 +1281,7 @@ func TestBrowserAuthorizeRejectsLoggedOutOrDisabledCaller(t *testing.T) {
 	// And a fresh login recovers the flow (the denylist, not the endpoint,
 	// was the blocker).
 	status, body := env.doJSON("POST", "/api/v1/auth/login", "", map[string]any{
-		"identifier": "alicebo@test.dev", "password": "AlicePassw0rd",
+		"identifier": "alicebo@test.dev", "password": testPassword("alice"),
 	})
 	if status != 200 {
 		t.Fatalf("re-login: %d %v", status, body)
@@ -1290,7 +1301,7 @@ func TestBrowserAuthorizeRejectsLoggedOutOrDisabledCaller(t *testing.T) {
 func TestInvitationAcceptRequiresEmailMatch(t *testing.T) {
 	env := newOAuthEnv(t)
 	roleID := env.createAppWithRole("crmi")
-	mallory := env.registerIdentity("malloryi", "malloryi@test.dev", "MalloryPass1")
+	mallory := env.registerIdentity("malloryi", "malloryi@test.dev", testPassword("mallory"))
 	status, body := env.doJSON("POST", "/api/v1/admin/apps/crmi/invitations", env.rootToken, map[string]any{
 		"email": "adai@test.dev", "role_ids": []string{roleID},
 	})
@@ -1312,7 +1323,7 @@ func TestInvitationAcceptRequiresEmailMatch(t *testing.T) {
 	// The invitation is untouched: the real invitee (anonymous auto-provision
 	// path) can still redeem it.
 	status, body = env.doJSON("POST", "/api/v1/invitations/accept", "", map[string]any{
-		"code": code, "new_password": "AdaiPassw0rd1",
+		"code": code, "new_password": testPassword("adai"),
 	})
 	if status != 200 {
 		t.Fatalf("real invitee accept: %d %v", status, body)
@@ -1328,9 +1339,9 @@ func TestInvitationAcceptRequiresEmailMatch(t *testing.T) {
 func TestAuthzCheckCacheKeysDoNotCollide(t *testing.T) {
 	env := newOAuthEnv(t)
 	roleID := env.createAppWithRole("crmcz")
-	alice := env.registerIdentity("alicecz", "alicecz@test.dev", "AlicePassw0rd")
+	alice := env.registerIdentity("alicecz", "alicecz@test.dev", testPassword("alice"))
 	status, body := env.doJSON("POST", "/api/v1/admin/apps/crmcz/accounts", env.rootToken, map[string]any{
-		"email": "alicecz@test.dev", "role_ids": []string{roleID}, "password": "AliceCrmPass1",
+		"email": "alicecz@test.dev", "role_ids": []string{roleID}, "password": testPassword("alice-crm"),
 	})
 	if status != 201 {
 		t.Fatalf("provision account: %d %v", status, body)
@@ -1363,9 +1374,9 @@ func TestAuthzCheckCacheKeysDoNotCollide(t *testing.T) {
 func TestWorkspaceTokenRefusesDisabledApp(t *testing.T) {
 	env := newOAuthEnv(t)
 	roleID := env.createAppWithRole("crmw")
-	alice := env.registerIdentity("alicew", "alicew@test.dev", "AlicePassw0rd")
+	alice := env.registerIdentity("alicew", "alicew@test.dev", testPassword("alice"))
 	status, body := env.doJSON("POST", "/api/v1/admin/apps/crmw/accounts", env.rootToken, map[string]any{
-		"email": "alicew@test.dev", "role_ids": []string{roleID}, "password": "AliceCrmPass1",
+		"email": "alicew@test.dev", "role_ids": []string{roleID}, "password": testPassword("alice-crm"),
 	})
 	if status != 201 {
 		t.Fatalf("provision account: %d %v", status, body)

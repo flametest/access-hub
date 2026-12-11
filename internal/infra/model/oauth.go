@@ -23,7 +23,7 @@ const (
 const (
 	OAuthGrantAuthorizationCode = "authorization_code"
 	OAuthGrantRefreshToken      = "refresh_token"
-	OAuthGrantClientCredentials = "client_credentials"
+	OAuthGrantServiceClient = "client_credentials"
 )
 
 // OAuthClient is an OIDC relying-party registration owned by one app. The

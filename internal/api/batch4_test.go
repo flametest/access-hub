@@ -21,7 +21,7 @@ func TestBatch4ReadCodesLeastPrivilege(t *testing.T) {
 
 	// A plain registered identity has no admin app account at all: 403.
 	status, body := env.doJSON("POST", "/api/v1/auth/register", "", map[string]any{
-		"username": "b4plain", "email": "b4plain@test.dev", "password": "B4PlainPass1"})
+		"username": "b4plain", "email": "b4plain@test.dev", "password": testPassword("b4-plain")})
 	if status != 201 {
 		t.Fatalf("register: %d %v", status, body)
 	}
@@ -39,14 +39,23 @@ func TestBatch4ReadCodesLeastPrivilege(t *testing.T) {
 
 	// org_admin keeps read access on every app-scoped read endpoint.
 	status, body = env.doJSON("POST", "/api/v1/auth/register", "", map[string]any{
-		"username": "b4orgadmin", "email": "b4orgadmin@test.dev", "password": "B4OrgAdmin1"})
+		"username": "b4orgadmin", "email": "b4orgadmin@test.dev", "password": testPassword("b4-org-admin")})
 	orgAdminIdentity := env.str(env.asMap(body), "access_token")
+	// Fixture: email-keyed provisioning requires a verified address.
+	b4Admin, err := env.tc.UserRepo().FindByEmail(context.Background(), "b4orgadmin@test.dev")
+	if err != nil {
+		t.Fatalf("find b4orgadmin: %v", err)
+	}
+	if err := env.tc.UserRepo().UpdateFields(context.Background(), b4Admin.Id,
+		map[string]any{"email_verified": true}); err != nil {
+		t.Fatalf("mark b4orgadmin verified: %v", err)
+	}
 	orgAdminRole, err := env.tc.RoleRepo().FindGlobalByCode(context.Background(), "org_admin")
 	if err != nil {
 		env.t.Fatalf("find org_admin role: %v", err)
 	}
 	status, body = env.doJSON("POST", "/api/v1/admin/apps/admin/accounts", root, map[string]any{
-		"email": "b4orgadmin@test.dev", "role_ids": []string{orgAdminRole.Id}, "password": "B4AdminPass1"})
+		"email": "b4orgadmin@test.dev", "role_ids": []string{orgAdminRole.Id}, "password": testPassword("b4-admin")})
 	if status != 201 && status != 200 {
 		t.Fatalf("org admin account: %d %v", status, body)
 	}

@@ -80,6 +80,7 @@ export function toMe(raw: unknown): Me {
     id: str(r.id, r.user_id, r.userId, r.sub),
     username: str(r.username, r.user_name),
     email: str(r.email),
+    email_verified: Boolean(r.email_verified ?? r.emailVerified),
     nickname:
       str(r.nickname, r.display_name, r.name) ||
       str(r.username, r.email) ||

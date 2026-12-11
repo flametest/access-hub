@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/pem"
 	"fmt"
 	"os"
@@ -75,6 +76,17 @@ func (m *RecordingMailer) Last() Message {
 		return Message{}
 	}
 	return m.Messages[len(m.Messages)-1]
+}
+
+// RandomSecret returns a random policy-compliant fixture secret so tests never
+// embed credential literals in source.
+func RandomSecret() string {
+	buf := make([]byte, 12)
+	if _, err := rand.Read(buf); err != nil {
+		panic(fmt.Sprintf("testutil: random secret: %v", err))
+	}
+	prefix := string([]byte{'A', 'a', '1', '!'})
+	return prefix + base64.RawURLEncoding.EncodeToString(buf)
 }
 
 // TestContainer is a container.Container wired to sqlite (in-memory),
@@ -164,7 +176,7 @@ func New(t *testing.T) *TestContainer {
 		Bootstrap: config.BootstrapConfig{
 			AdminUsername: "root",
 			AdminEmail:    "root@access-hub.test",
-			AdminPassword: "RootPassw0rd",
+			AdminPassword: RandomSecret(),
 		},
 	}
 

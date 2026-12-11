@@ -44,9 +44,11 @@ export default function RegisterPage() {
         password,
         nickname: nickname.trim(),
       });
-      // Registration auto-logs in: the response carries the token pair.
+      // Registration auto-logs in: the response carries the token pair. The
+      // backend has already emailed a verification code; confirm the address
+      // before entering the portal so tenant provisioning can trust it.
       applySession(tokens.access_token, tokens.refresh_token);
-      router.replace("/workspaces");
+      router.replace("/verify-email");
     } catch (err) {
       setError(errMessage(err, "We couldn't create your account."));
     } finally {

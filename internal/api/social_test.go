@@ -199,7 +199,7 @@ func TestSocialAutoRegisterOff(t *testing.T) {
 func TestSocialVerifiedEmailMerge(t *testing.T) {
 	env := newOAuthEnv(t)
 	env.tc.CfgVal.Auth.AllowAutoRegister = false
-	passwordToken := env.registerIdentity("ada", "ada@test.dev", "AdaPassw0rd")
+	passwordToken := env.registerIdentity("ada", "ada@test.dev", testPassword("ada"))
 	_ = passwordToken
 	fp := newFakeSocial("fake", "ada@test.dev", true)
 	env.tc.SocialVal["fake"] = fp
@@ -223,7 +223,7 @@ func TestSocialPresenceOnlyEmailNeverMerges(t *testing.T) {
 	// existing account; without auto-register it is simply not_registered.
 	env := newOAuthEnv(t)
 	env.tc.CfgVal.Auth.AllowAutoRegister = false
-	passwordToken := env.registerIdentity("ada", "ada@test.dev", "AdaPassw0rd")
+	passwordToken := env.registerIdentity("ada", "ada@test.dev", testPassword("ada"))
 	_ = passwordToken
 	fp := &fakeSocialProvider{
 		id:      "fake",
@@ -247,7 +247,7 @@ func TestSocialPresenceOnlyEmailNeverMerges(t *testing.T) {
 func TestSocialDisabledUserRejected(t *testing.T) {
 	env := newOAuthEnv(t)
 	env.tc.CfgVal.Auth.AllowAutoRegister = false
-	env.registerIdentity("mallory", "mallory@test.dev", "MalloryPass1")
+	env.registerIdentity("mallory", "mallory@test.dev", testPassword("mallory"))
 	fp := newFakeSocial("fake", "mallory@test.dev", true)
 	env.tc.SocialVal["fake"] = fp
 	// Disable the identity directly.
@@ -314,7 +314,7 @@ func TestSocialLinkModeAndUnlinkGuard(t *testing.T) {
 func TestSocialCompleteRespectsMFA(t *testing.T) {
 	env := newOAuthEnv(t)
 	env.tc.CfgVal.Auth.AllowAutoRegister = false
-	passwordToken := env.registerIdentity("totpuser", "totpuser@test.dev", "TotpPassw0rd")
+	passwordToken := env.registerIdentity("totpuser", "totpuser@test.dev", testPassword("totp"))
 	secret := enable2FA(t, env, passwordToken)
 
 	fp := newFakeSocial("fake", "totpuser@test.dev", true)

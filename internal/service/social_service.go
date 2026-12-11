@@ -277,12 +277,14 @@ func (s *socialServiceImpl) exchangeProfile(ctx context.Context, p social.Provid
 //  4. otherwise -> not_registered error redirect.
 func (s *socialServiceImpl) loginCallback(ctx context.Context, state *socialState, providerID string, profile *social.Profile, form social.Form) (*SocialCallbackResult, error) {
 	var userID string
+	var claimed bool
 	err := runInTx(s.c, func(r *txRepos) error {
-		uid, txErr := s.resolveSocialUser(ctx, r, providerID, profile)
+		uid, didClaim, txErr := s.resolveSocialUser(ctx, r, providerID, profile)
 		if txErr != nil {
 			return txErr
 		}
 		userID = uid
+		claimed = didClaim
 		return nil
 	})
 	if err != nil {
@@ -291,6 +293,13 @@ func (s *socialServiceImpl) loginCallback(ctx context.Context, state *socialStat
 	user, err := s.c.UserRepo().FindByID(ctx, userID)
 	if err != nil {
 		return nil, verrors.Wrap(err, "load social user")
+	}
+	if claimed {
+		// Audited after the transaction commits: the claim runs on the
+		// transaction connection, and an out-of-band audit insert would
+		// contend for the same row locks.
+		writeAudit(ctx, s.c, ActorIdentity, user.Id, nil, AuditIdentityClaimed, "user", user.Id,
+			map[string]any{"via": "social", "provider": providerID}, "", "")
 	}
 	_ = s.c.UserRepo().TouchLastLogin(ctx, user.Id, time.Now())
 	loginCode, err := s.issueLoginCode(ctx, user.Id)
@@ -302,22 +311,23 @@ func (s *socialServiceImpl) loginCallback(ctx context.Context, state *socialStat
 	return s.successResult(state, form, url.Values{"login_code": {loginCode}}), nil
 }
 
-// resolveSocialUser runs inside the resolution transaction.
-func (s *socialServiceImpl) resolveSocialUser(ctx context.Context, r *txRepos, providerID string, profile *social.Profile) (string, error) {
+// resolveSocialUser runs inside the resolution transaction. The bool result
+// reports whether an unverified identity was claimed by this login.
+func (s *socialServiceImpl) resolveSocialUser(ctx context.Context, r *txRepos, providerID string, profile *social.Profile) (string, bool, error) {
 	// 1. Existing binding wins.
 	identity, err := r.identities.FindByProviderAndUID(ctx, providerID, profile.ProviderUserID)
 	if err == nil {
 		user, uErr := r.users.FindByID(ctx, identity.UserID)
 		if uErr != nil {
-			return "", uErr
+			return "", false, uErr
 		}
 		if user.Status != domain.UserStatusActive {
-			return "", errSocialAccountDisabled
+			return "", false, errSocialAccountDisabled
 		}
-		return user.Id, nil
+		return user.Id, false, nil
 	}
 	if !repository.IsNotFound(err) {
-		return "", err
+		return "", false, err
 	}
 
 	// 2. Verified-email auto-merge keeps the existing identity. The provider
@@ -328,29 +338,52 @@ func (s *socialServiceImpl) resolveSocialUser(ctx context.Context, r *txRepos, p
 	if profile.EmailMergeAllowed && profile.EmailVerified && profile.Email != "" {
 		user, uErr := r.users.FindByEmail(ctx, profile.Email)
 		if uErr != nil && !repository.IsNotFound(uErr) {
-			return "", uErr
+			return "", false, uErr
 		}
 		if user != nil {
 			if user.Status != domain.UserStatusActive {
-				return "", errSocialAccountDisabled
+				return "", false, errSocialAccountDisabled
+			}
+			claimed := false
+			if !user.EmailVerified {
+				// The provider vouches for this exact address, which is
+				// stronger proof than a local registration nobody verified.
+				// Claim the identity: discard the password and social links
+				// installed before the proof so a squatter who registered the
+				// address first cannot keep access. TOTP is preserved so an
+				// existing second factor still gates this login.
+				if cErr := claimUnverifiedIdentity(ctx, r, user,
+					claimOptions{preserveTOTP: true}); cErr != nil {
+					return "", false, cErr
+				}
+				claimed = true
 			}
 			row, cErr := s.createIdentity(ctx, r, user.Id, providerID, profile)
 			if cErr != nil {
-				return "", cErr
+				return "", false, cErr
 			}
 			writeAudit(ctx, s.c, ActorIdentity, user.Id, nil, AuditSocialLinked, "identity", row.Id,
 				map[string]any{"provider": providerID, "via": "email_merge"}, "", "")
-			return user.Id, nil
+			return user.Id, claimed, nil
 		}
 	}
 
 	// 3. Auto-registration (requires a verified email).
 	if !s.c.Cfg().Auth.AllowAutoRegister || !profile.EmailVerified || profile.Email == "" {
-		return "", errSocialNotRegistered
+		return "", false, errSocialNotRegistered
+	}
+	// The address may already belong to a local identity that this provider
+	// is not allowed to merge into (presence-only claims). Falling through
+	// would hit the unique email index — answer with the actionable
+	// not_registered error instead.
+	if _, uErr := r.users.FindByEmail(ctx, profile.Email); uErr == nil {
+		return "", false, errSocialNotRegistered
+	} else if !repository.IsNotFound(uErr) {
+		return "", false, uErr
 	}
 	username, err := uniqueSocialUsername(ctx, r.users)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	user := &model.User{
 		BasePostgres:  vgorm.BasePostgres{Id: uuid.NewString()},
@@ -364,14 +397,14 @@ func (s *socialServiceImpl) resolveSocialUser(ctx context.Context, r *txRepos, p
 		user.Nickname = &n
 	}
 	if err := r.users.Create(ctx, user); err != nil {
-		return "", err
+		return "", false, err
 	}
 	if _, err := s.createIdentity(ctx, r, user.Id, providerID, profile); err != nil {
-		return "", err
+		return "", false, err
 	}
 	writeAudit(ctx, s.c, ActorIdentity, user.Id, nil, AuditSocialRegister, "user", user.Id,
 		map[string]any{"provider": providerID}, "", "")
-	return user.Id, nil
+	return user.Id, false, nil
 }
 
 // createIdentity stores the (provider, provider_user_id) binding for a user.

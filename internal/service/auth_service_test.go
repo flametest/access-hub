@@ -52,7 +52,7 @@ func seedIdentity(t *testing.T, tc *testutil.TestContainer, username, email, pw 
 func TestRefreshRotationAndReuse(t *testing.T) {
 	tc, authSvc, tokenSvc := newAuthEnv(t)
 	ctx := context.Background()
-	user := seedIdentity(t, tc, "alice", "alice@test.dev", "AlicePassw0rd")
+	user := seedIdentity(t, tc, "alice", "alice@test.dev", testPassword("alice"))
 
 	pair1, err := tokenSvc.IdentityPair(ctx, user, "agent-1", "10.0.0.1")
 	if err != nil {
@@ -117,11 +117,11 @@ func TestBruteforceLockout(t *testing.T) {
 	ctx := context.Background()
 	max := 3
 	tc.Cfg().Auth.LoginMaxAttempts = max
-	user := seedIdentity(t, tc, "brutus", "brutus@test.dev", "BrutusPassw0rd")
+	user := seedIdentity(t, tc, "brutus", "brutus@test.dev", testPassword("brutus"))
 
 	// max failures reach the lock.
 	for i := 0; i < max; i++ {
-		_, err := authSvc.Login(ctx, &dto.LoginReq{Identifier: user.Email, Password: "WrongPassw0rd"}, "agent", "9.9.9.9")
+		_, err := authSvc.Login(ctx, &dto.LoginReq{Identifier: user.Email, Password: testPassword("wrong")}, "agent", "9.9.9.9")
 		if err == nil {
 			t.Fatalf("attempt %d must fail", i+1)
 		}
@@ -141,13 +141,13 @@ func TestBruteforceLockout(t *testing.T) {
 
 	// Anti-lockout-DoS: the same failures must NOT lock the victim logging
 	// in from another IP (there is no per-identifier key anymore).
-	_, err := authSvc.Login(ctx, &dto.LoginReq{Identifier: user.Email, Password: "BrutusPassw0rd"}, "agent", "8.8.8.8")
+	_, err := authSvc.Login(ctx, &dto.LoginReq{Identifier: user.Email, Password: testPassword("brutus")}, "agent", "8.8.8.8")
 	if err != nil {
 		t.Fatalf("victim login from another IP must succeed, got %v", err)
 	}
 
 	// Even the correct password is rejected while locked (1403).
-	_, err = authSvc.Login(ctx, &dto.LoginReq{Identifier: user.Email, Password: "BrutusPassw0rd"}, "agent", "9.9.9.9")
+	_, err = authSvc.Login(ctx, &dto.LoginReq{Identifier: user.Email, Password: testPassword("brutus")}, "agent", "9.9.9.9")
 	var vErr *verrors.Error
 	if !verrors.As(err, &vErr) || vErr.ErrCode() != verrors.ForbiddenCode {
 		t.Fatalf("locked login error = %v, want 1403", err)
@@ -156,7 +156,7 @@ func TestBruteforceLockout(t *testing.T) {
 	// Successful login clears the counters.
 	_ = tc.KV().Del(ctx, "login:lock:pair:9.9.9.9:"+user.Email)
 	_ = tc.KV().Del(ctx, "login:lock:ip:9.9.9.9")
-	resp, err := authSvc.Login(ctx, &dto.LoginReq{Identifier: user.Email, Password: "BrutusPassw0rd"}, "agent", "9.9.9.9")
+	resp, err := authSvc.Login(ctx, &dto.LoginReq{Identifier: user.Email, Password: testPassword("brutus")}, "agent", "9.9.9.9")
 	if err != nil {
 		t.Fatalf("login: %v", err)
 	}
@@ -172,7 +172,7 @@ func TestBruteforceLockout(t *testing.T) {
 	if err := tc.AppRepo().Create(ctx, app); err != nil {
 		t.Fatalf("seed app: %v", err)
 	}
-	hash, _ := password.Hash("BobPassw0rd", tc.Cfg().Auth.BcryptCost)
+	hash, _ := password.Hash(testPassword("bob-account"), tc.Cfg().Auth.BcryptCost)
 	account := &model.Account{
 		IdentityID:   user.Id,
 		AppID:        app.Id,
@@ -185,9 +185,9 @@ func TestBruteforceLockout(t *testing.T) {
 		t.Fatalf("seed account: %v", err)
 	}
 	for i := 0; i < max; i++ {
-		_, _ = authSvc.AccountLogin(ctx, &dto.AccountLoginReq{App: "crm", Identifier: "bob@test.dev", Password: "NopePassw0rd"}, "agent", "9.9.9.8")
+		_, _ = authSvc.AccountLogin(ctx, &dto.AccountLoginReq{App: "crm", Identifier: "bob@test.dev", Password: testPassword("nope")}, "agent", "9.9.9.8")
 	}
-	_, err = authSvc.AccountLogin(ctx, &dto.AccountLoginReq{App: "crm", Identifier: "bob@test.dev", Password: "BobPassw0rd"}, "agent", "9.9.9.8")
+	_, err = authSvc.AccountLogin(ctx, &dto.AccountLoginReq{App: "crm", Identifier: "bob@test.dev", Password: testPassword("bob-account")}, "agent", "9.9.9.8")
 	if !verrors.As(err, &vErr) || vErr.ErrCode() != verrors.ForbiddenCode {
 		t.Fatalf("account lock error = %v, want 1403", err)
 	}
@@ -203,7 +203,7 @@ func TestEmailCodeAttemptLimits(t *testing.T) {
 	tc, authSvc, _ := newAuthEnv(t)
 	ctx := context.Background()
 	email := "codee@test.dev"
-	seedIdentity(t, tc, "codee", email, "CodeePassw0rd")
+	seedIdentity(t, tc, "codee", email, testPassword("codee"))
 
 	// Send: 202-equivalent (no error), code recorded hashed with TTL.
 	if err := authSvc.SendEmailCode(ctx, &dto.SendEmailCodeReq{Email: email, Purpose: "login"}, "7.7.7.7"); err != nil {
@@ -309,7 +309,7 @@ func TestEmailLoginGuessLockoutSurvivesResend(t *testing.T) {
 	tc, authSvc, _ := newAuthEnv(t)
 	ctx := context.Background()
 	email := "brutef@test.dev"
-	seedIdentity(t, tc, "brutef", email, "BrutePassw0rd")
+	seedIdentity(t, tc, "brutef", email, testPassword("brute"))
 
 	sendCode := func() string {
 		t.Helper()
@@ -371,7 +371,7 @@ func TestEmailLoginGuessLockoutSurvivesResend(t *testing.T) {
 func TestLoginEnumerationIsUniform(t *testing.T) {
 	tc, authSvc, _ := newAuthEnv(t)
 	ctx := context.Background()
-	user := seedIdentity(t, tc, "enumy", "enumy@test.dev", "EnumyPassw0rd")
+	user := seedIdentity(t, tc, "enumy", "enumy@test.dev", testPassword("enumy"))
 
 	assertInvalidCredentials := func(name string, err error) {
 		t.Helper()
@@ -383,14 +383,14 @@ func TestLoginEnumerationIsUniform(t *testing.T) {
 	}
 
 	// Unknown identifier (time-equalized with a dummy bcrypt comparison).
-	_, err := authSvc.Login(ctx, &dto.LoginReq{Identifier: "ghost@test.dev", Password: "WhateverPass1"}, "agent", "6.6.6.1")
+	_, err := authSvc.Login(ctx, &dto.LoginReq{Identifier: "ghost@test.dev", Password: testPassword("whatever")}, "agent", "6.6.6.1")
 	assertInvalidCredentials("unknown identifier", err)
 
 	// Disabled identity.
 	if err := tc.UserRepo().UpdateFields(ctx, user.Id, map[string]any{"status": domain.UserStatusDisabled}); err != nil {
 		t.Fatalf("disable user: %v", err)
 	}
-	_, err = authSvc.Login(ctx, &dto.LoginReq{Identifier: user.Email, Password: "EnumyPassw0rd"}, "agent", "6.6.6.2")
+	_, err = authSvc.Login(ctx, &dto.LoginReq{Identifier: user.Email, Password: testPassword("enumy")}, "agent", "6.6.6.2")
 	assertInvalidCredentials("disabled identity", err)
 
 	// Passwordless identity (email-code-only account).
@@ -399,7 +399,7 @@ func TestLoginEnumerationIsUniform(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("clear password: %v", err)
 	}
-	_, err = authSvc.Login(ctx, &dto.LoginReq{Identifier: user.Email, Password: "EnumyPassw0rd"}, "agent", "6.6.6.3")
+	_, err = authSvc.Login(ctx, &dto.LoginReq{Identifier: user.Email, Password: testPassword("enumy")}, "agent", "6.6.6.3")
 	assertInvalidCredentials("passwordless identity", err)
 }
 
@@ -410,8 +410,8 @@ func TestLoginEnumerationIsUniform(t *testing.T) {
 func TestTOTPSecretEncryptedAtRest(t *testing.T) {
 	tc, authSvc, _ := newAuthEnv(t)
 	ctx := context.Background()
-	tc.Cfg().Auth.TOTPSecretKey = "unit-totp-key"
-	user := seedIdentity(t, tc, "totpcrypt", "totpcrypt@test.dev", "TotpPassw0rd")
+	tc.Cfg().Auth.TOTPSecretKey = testutil.RandomSecret()
+	user := seedIdentity(t, tc, "totpcrypt", "totpcrypt@test.dev", testPassword("totp"))
 
 	_, _, err := StartTwoFAEnroll(ctx, tc, user.Id, "totpcrypt@test.dev")
 	if err != nil {

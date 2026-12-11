@@ -82,7 +82,7 @@ func TestBatch3RoleResourcesReadAndAccountPaging(t *testing.T) {
 	for i := 1; i <= 3; i++ {
 		status, body = env.doJSON("POST", "/api/v1/admin/apps/b3app/accounts", root, map[string]any{
 			"email":    fmt.Sprintf("b3user%d@test.dev", i),
-			"password": fmt.Sprintf("B3Passw0rd%d", i),
+			"password": testPassword(fmt.Sprintf("b3-%d", i)),
 		})
 		if status != 201 && status != 200 {
 			t.Fatalf("provision %d: %d %v", i, status, body)

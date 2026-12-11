@@ -57,6 +57,22 @@ export function PortalShell({
           </div>
         </div>
       )}
+      {me && !me.email_verified && (
+        <div className="border-b border-[#FFAB00]/25 bg-[#FFAB00]/10">
+          <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-x-4 gap-y-1 px-4 py-2.5 text-sm text-[#FFC96B]">
+            <span className="flex items-center gap-2">
+              <Icon name="alert" className="size-4 flex-none" />
+              Verify your email to join workspaces.
+            </span>
+            <Link
+              href="/verify-email"
+              className="font-semibold underline underline-offset-2 hover:text-[#FFDF9E]"
+            >
+              Verify email
+            </Link>
+          </div>
+        </div>
+      )}
       <main className={`mx-auto w-full px-4 py-8 sm:py-10 ${WIDTHS[width]}`}>
         {children}
       </main>

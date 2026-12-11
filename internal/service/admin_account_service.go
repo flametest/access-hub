@@ -173,7 +173,7 @@ func (s *adminAccountServiceImpl) issueSetPasswordEmail(ctx context.Context, ema
 		return verrors.InternalServerError("generate set-password code")
 	}
 	cfg := s.c.Cfg().Auth
-	key := "email:code:" + EmailCodePurposeSetPassword + ":" + email
+	key := "email:code:" + EmailCodePurposeClaim + ":" + email
 	if err := s.c.KV().Set(ctx, key, sha256Hex(code), cfg.EmailCodeTTL); err != nil {
 		return verrors.Wrap(err, "store set-password code")
 	}
@@ -198,14 +198,11 @@ func (s *adminAccountServiceImpl) Create(ctx context.Context, actor *AdminActor,
 		return nil, err
 	}
 
-	// Resolve (or auto-provision) the identity bound to the account.
-	identity, err := s.c.UserRepo().FindByEmail(ctx, email)
-	if err != nil && !repository.IsNotFound(err) {
-		return nil, verrors.Wrap(err, "find identity")
-	}
-
-	var account *model.Account
-	activationSent := false
+	// The admin-supplied password belongs to the ACCOUNT only. The primary
+	// identity is never initialized with a credential chosen by a tenant
+	// admin: otherwise tenant A's admin could pre-create a global identity
+	// for an address and later use it to reach tenant B's account.
+	var accountHash *string
 	if req.Password != "" {
 		if err := password.ValidatePolicy(req.Password); err != nil {
 			return nil, err
@@ -214,61 +211,59 @@ func (s *adminAccountServiceImpl) Create(ctx context.Context, actor *AdminActor,
 		if err != nil {
 			return nil, err
 		}
-		if identity == nil {
-			// New identity inherits the given password (v6: both credentials
-			// initialized at birth, independent afterwards).
-			username, err := deriveUniqueUsername(ctx, s.c.UserRepo())
-			if err != nil {
-				return nil, err
-			}
-			identity = &model.User{
-				BasePostgres:  vgorm.BasePostgres{Id: uuid.NewString()},
-				Username:      username,
-				Email:         email,
-				EmailVerified: true,
-				PasswordHash:  &hash,
-				Status:        domain.UserStatusActive,
-			}
-			if err := s.c.UserRepo().Create(ctx, identity); err != nil {
-				return nil, verrors.Wrap(err, "auto-provision identity")
-			}
-		}
-		account = &model.Account{
-			BasePostgres: vgorm.BasePostgres{Id: uuid.NewString()},
-			IdentityID:   identity.Id,
-			AppID:        app.Id,
-			Email:        email,
-			PasswordHash: &hash,
-			Status:       domain.AccountStatusActive,
-			Source:       domain.AccountSourceProvisioned,
-		}
-	} else {
-		if identity == nil {
-			username, err := deriveUniqueUsername(ctx, s.c.UserRepo())
-			if err != nil {
-				return nil, err
-			}
-			identity = &model.User{
-				BasePostgres:  vgorm.BasePostgres{Id: uuid.NewString()},
-				Username:      username,
-				Email:         email,
-				EmailVerified: true,
-				Status:        domain.UserStatusActive,
-			}
-			if err := s.c.UserRepo().Create(ctx, identity); err != nil {
-				return nil, verrors.Wrap(err, "auto-provision identity")
-			}
-		}
-		account = &model.Account{
-			BasePostgres: vgorm.BasePostgres{Id: uuid.NewString()},
-			IdentityID:   identity.Id,
-			AppID:        app.Id,
-			Email:        email,
-			PasswordHash: nil, // set at activation
-			Status:       domain.AccountStatusPendingActivation,
-			Source:       domain.AccountSourceProvisioned,
-		}
+		accountHash = &hash
 	}
+
+	// Resolve (or auto-provision) the identity bound to the account.
+	identity, err := s.c.UserRepo().FindByEmail(ctx, email)
+	if err != nil && !repository.IsNotFound(err) {
+		return nil, verrors.Wrap(err, "find identity")
+	}
+	if identity != nil && identity.Status != domain.UserStatusActive {
+		return nil, verrors.ConflictError("identity is disabled")
+	}
+	if identity != nil && !identityBindableByEmail(ctx, s.c, identity) {
+		// An unverified identity with its own credential registered this
+		// address first. Binding the account to it would hand that person
+		// access; refuse until the mailbox owner proves control.
+		return nil, refuseUnverifiedBinding()
+	}
+	identityCreated := false
+	if identity == nil {
+		username, err := deriveUniqueUsername(ctx, s.c.UserRepo())
+		if err != nil {
+			return nil, err
+		}
+		identity = &model.User{
+			BasePostgres: vgorm.BasePostgres{Id: uuid.NewString()},
+			Username:     username,
+			Email:        email,
+			// The admin assignment only proves that an email was typed, not
+			// that the mailbox is owned. The identity stays unverified and
+			// passwordless until the recipient proves control via the
+			// set-password email.
+			EmailVerified: false,
+			Status:        domain.UserStatusActive,
+		}
+		if err := s.c.UserRepo().Create(ctx, identity); err != nil {
+			return nil, verrors.Wrap(err, "auto-provision identity")
+		}
+		identityCreated = true
+	}
+
+	account := &model.Account{
+		BasePostgres: vgorm.BasePostgres{Id: uuid.NewString()},
+		IdentityID:   identity.Id,
+		AppID:        app.Id,
+		Email:        email,
+		PasswordHash: accountHash,
+		Status:       domain.AccountStatusActive,
+		Source:       domain.AccountSourceProvisioned,
+	}
+	if accountHash == nil {
+		account.Status = domain.AccountStatusPendingActivation
+	}
+	activationSent := false
 	if req.Username != "" {
 		u := req.Username
 		account.Username = &u
@@ -281,17 +276,20 @@ func (s *adminAccountServiceImpl) Create(ctx context.Context, actor *AdminActor,
 		return nil, verrors.Wrap(err, "create account")
 	}
 
+	// The identity set-password email is the only way its mailbox owner can
+	// claim the portal identity. Send it whenever the identity is new or still
+	// unclaimed — including the branch where the admin gave the ACCOUNT an
+	// initial password.
+	if identityCreated || (!identity.EmailVerified && identity.PasswordHash == nil) {
+		if err := s.issueSetPasswordEmail(ctx, email); err != nil {
+			return nil, err
+		}
+	}
 	if req.Password == "" {
-		// Both activation and (when needed) identity set-password emails.
 		if err := s.issueAccountActivationEmail(ctx, app, email); err != nil {
 			return nil, err
 		}
 		activationSent = true
-		if identity.PasswordHash == nil || *identity.PasswordHash == "" {
-			if err := s.issueSetPasswordEmail(ctx, email); err != nil {
-				return nil, err
-			}
-		}
 	}
 
 	// Role bindings + incremental policy sync.
@@ -394,6 +392,9 @@ func (s *adminAccountServiceImpl) Transfer(ctx context.Context, actor *AdminActo
 	}
 	if target.Status != domain.UserStatusActive {
 		return verrors.ForbiddenError("target identity is disabled")
+	}
+	if !identityBindableByEmail(ctx, s.c, target) {
+		return refuseUnverifiedBinding()
 	}
 	if target.Id == account.IdentityID {
 		return verrors.ConflictError("account is already bound to this identity")

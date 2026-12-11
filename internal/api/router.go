@@ -43,6 +43,7 @@ func (a *App) Router(server vserver.Server) vserver.Server {
 	e.Add(http.MethodPost, "/api/v1/auth/password/reset", h.PasswordReset)
 	e.Add(http.MethodPost, "/api/v1/auth/accounts/activate", h.AccountActivate)
 	e.Add(http.MethodPost, "/api/v1/auth/token/refresh", h.Refresh)
+	e.Add(http.MethodPost, "/api/v1/auth/email/verify", auth.RequireIdentity()(h.VerifyEmail))
 	e.Add(http.MethodPost, "/api/v1/auth/logout", auth.OptionalAuth()(h.Logout))
 	e.Add(http.MethodGet, "/.well-known/jwks.json", h.JWKS)
 

@@ -106,19 +106,33 @@ func TestM6CustomRulesAndDeny(t *testing.T) {
 		}
 		return v
 	}
+	// markVerified simulates the email-code verification for fixture users
+	// that are later provisioned by an admin.
+	markVerified := func(email string) {
+		t.Helper()
+		user, err := tc.UserRepo().FindByEmail(ctx, email)
+		if err != nil {
+			t.Fatalf("find user %s: %v", email, err)
+		}
+		if err := tc.UserRepo().UpdateFields(ctx, user.Id,
+			map[string]any{"email_verified": true}); err != nil {
+			t.Fatalf("mark %s verified: %v", email, err)
+		}
+	}
 
 	// ---------- world setup: root, org, app, resources, role, account ----------
 	status, body := doJSON("POST", "/api/v1/auth/login", "", map[string]any{
-		"identifier": "root@access-hub.test", "password": "RootPassw0rd",
+		"identifier": "root@access-hub.test", "password": tc.Cfg().Bootstrap.AdminPassword,
 	})
 	expectCode(status, 200, body)
 	rootToken := str(asMap(body), "access_token")
 
 	status, body = doJSON("POST", "/api/v1/auth/register", "", map[string]any{
-		"username": "alice", "email": "alice@test.dev", "password": "AlicePassw0rd",
+		"username": "alice", "email": "alice@test.dev", "password": testPassword("alice"),
 	})
 	expectCode(status, 201, body)
 	aliceToken := str(asMap(body), "access_token")
+	markVerified("alice@test.dev")
 
 	status, body = doJSON("POST", "/api/v1/admin/orgs", rootToken, map[string]any{"key": "acme", "name": "Acme Inc"})
 	expectCode(status, 201, body)
@@ -161,7 +175,7 @@ func TestM6CustomRulesAndDeny(t *testing.T) {
 	expectCode(status, 200, body)
 
 	status, body = doJSON("POST", "/api/v1/admin/apps/crm/accounts", rootToken, map[string]any{
-		"email": "alice@test.dev", "role_ids": []string{managerRoleID}, "password": "AliceCrmPass1",
+		"email": "alice@test.dev", "role_ids": []string{managerRoleID}, "password": testPassword("alice-crm"),
 	})
 	expectCode(status, 201, body)
 	aliceAccountID := str(asMap(body), "account_id")
@@ -378,16 +392,17 @@ func TestM6CustomRulesAndDeny(t *testing.T) {
 
 	// ---------- 5. org_admin manages custom rules of its own org ----------
 	status, body = doJSON("POST", "/api/v1/auth/register", "", map[string]any{
-		"username": "carol", "email": "carol@test.dev", "password": "CarolPassw0rd",
+		"username": "carol", "email": "carol@test.dev", "password": testPassword("carol"),
 	})
 	expectCode(status, 201, body)
 	carolToken := str(asMap(body), "access_token")
+	markVerified("carol@test.dev")
 	orgAdminRole, err := tc.RoleRepo().FindGlobalByCode(ctx, "org_admin")
 	if err != nil {
 		t.Fatalf("org_admin role: %v", err)
 	}
 	status, body = doJSON("POST", "/api/v1/admin/apps/admin/accounts", rootToken, map[string]any{
-		"email": "carol@test.dev", "role_ids": []string{orgAdminRole.Id}, "password": "CarolAdminPass1",
+		"email": "carol@test.dev", "role_ids": []string{orgAdminRole.Id}, "password": testPassword("carol-admin"),
 	})
 	expectCode(status, 201, body)
 	status, body = doJSON("POST", "/api/v1/admin/orgs/acme/members", rootToken, map[string]any{

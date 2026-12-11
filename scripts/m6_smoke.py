@@ -3,11 +3,22 @@ import base64, hashlib, hmac, json, secrets, struct, time, urllib.request, urlli
 import os
 BASE = os.environ.get("BASE", "http://localhost:8080")
 PASS, FAIL = [], []
+ALLOWED_HOSTS = {"localhost", "127.0.0.1"}
+ADMIN_PW = os.environ.get("SMOKE_ADMIN_PASSWORD")
+if not ADMIN_PW:
+    sys.exit("SMOKE_ADMIN_PASSWORD is required")
+BOB_PW = "Aa1" + secrets.token_urlsafe(12)
+
+def guard_local(url):
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in ("http", "https") or parsed.hostname not in ALLOWED_HOSTS:
+        raise ValueError(f"refusing non-local smoke URL: {url}")
 
 def call(method, path, token=None, body=None, expect=None):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(BASE + path, data=data, method=method,
         headers={"Content-Type": "application/json", **({"Authorization": "Bearer " + token} if token else {})})
+    guard_local(req.full_url)
     try:
         with urllib.request.urlopen(req) as r: status, raw = r.status, r.read().decode()
     except urllib.error.HTTPError as e: status, raw = e.code, e.read().decode()
@@ -22,7 +33,7 @@ def check(name, cond, detail=""):
     if not cond: print("   FAIL:", name, detail)
 
 TS = str(int(time.time()))
-s, d = call("POST", "/api/v1/auth/login", body={"identifier": "admin", "password": os.environ.get("SMOKE_ADMIN_PASSWORD", "Admin#Passw0rd")})
+s, d = call("POST", "/api/v1/auth/login", body={"identifier": "admin", "password": ADMIN_PW})
 admin = d["access_token"]
 
 call("POST", "/api/v1/admin/orgs", admin, body={"key": f"m6-{TS}", "name": "M6 Org"})
@@ -42,8 +53,8 @@ for n in res: walk(n)
 call("PUT", f"/api/v1/admin/apps/m6app-{TS}/roles/{rid}/resources", admin,
      body={"items": [{"resource_id": ids["order:read"]}, {"resource_id": ids["menu:dashboard"]}]})
 call("POST", f"/api/v1/admin/apps/m6app-{TS}/accounts", admin,
-     body={"email": f"bob-{TS}@m6.dev", "role_ids": [rid], "password": "BobPassw0rd"})
-s, d = call("POST", "/api/v1/auth/account-login", body={"app": f"m6app-{TS}", "identifier": f"bob-{TS}@m6.dev", "password": "BobPassw0rd"})
+     body={"email": f"bob-{TS}@m6.dev", "role_ids": [rid], "password": BOB_PW})
+s, d = call("POST", "/api/v1/auth/account-login", body={"app": f"m6app-{TS}", "identifier": f"bob-{TS}@m6.dev", "password": BOB_PW})
 bob = d["access_token"]
 
 s, d = call("POST", "/api/v1/authz/check", bob, body={"obj": "order:read"})

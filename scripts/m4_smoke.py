@@ -3,6 +3,15 @@ import base64, hashlib, hmac, json, secrets, struct, time, urllib.request, urlli
 import os
 BASE = os.environ.get("BASE", "http://localhost:8080")
 PASS, FAIL = [], []
+ALLOWED_HOSTS = {"localhost", "127.0.0.1"}
+ADMIN_PW = os.environ.get("SMOKE_ADMIN_PASSWORD")
+if not ADMIN_PW:
+    sys.exit("SMOKE_ADMIN_PASSWORD is required")
+
+def guard_local(url):
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in ("http", "https") or parsed.hostname not in ALLOWED_HOSTS:
+        raise ValueError(f"refusing non-local smoke URL: {url}")
 
 def call(method, path, token=None, body=None, form=None, basic=None, expect=None):
     url = BASE + path
@@ -15,6 +24,7 @@ def call(method, path, token=None, body=None, form=None, basic=None, expect=None
     if token: headers["Authorization"] = "Bearer " + token
     if basic: headers["Authorization"] = "Basic " + base64.b64encode(basic.encode()).decode()
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    guard_local(req.full_url)
     try:
         with urllib.request.urlopen(req) as r:
             status, raw = r.status, r.read().decode()
@@ -39,7 +49,7 @@ def check(name, cond, detail=""):
     if not cond: print("   FAIL:", name, detail)
 
 # ---------- 1. admin login (no 2FA yet) ----------
-s, d = call("POST", "/api/v1/auth/login", body={"identifier": "admin", "password": os.environ.get("SMOKE_ADMIN_PASSWORD", "Admin#Passw0rd")})
+s, d = call("POST", "/api/v1/auth/login", body={"identifier": "admin", "password": ADMIN_PW})
 check("admin login", "access_token" in d, str(d)[:200])
 admin = d["access_token"]
 
@@ -51,7 +61,7 @@ s, d = call("POST", "/api/v1/me/2fa/confirm", admin, body={"code": totp(secret)}
 codes = d.get("backup_codes", [])
 check("2fa confirm + 8 backup codes", len(codes) == 8, str(d)[:200])
 
-s, d = call("POST", "/api/v1/auth/login", body={"identifier": "admin", "password": os.environ.get("SMOKE_ADMIN_PASSWORD", "Admin#Passw0rd")})
+s, d = call("POST", "/api/v1/auth/login", body={"identifier": "admin", "password": ADMIN_PW})
 check("login challenged", d.get("mfa_required") is True and d.get("mfa_token"), str(d)[:200])
 MT = d["mfa_token"]
 s, d = call("POST", "/api/v1/auth/login/2fa", body={"mfa_token": MT, "code": "000000"}, expect=403)
@@ -114,9 +124,9 @@ s, d = call("POST", "/api/v1/authz/check", token=ct, body={"obj": "api:ping"})
 check("service client own-app allow", d.get("allowed") is True, str(d)[:200])
 
 # ---------- 5. disable 2FA (restore admin for future smokes) ----------
-s, d = call("POST", "/api/v1/me/2fa/disable", admin, body={"password": "Admin#Passw0rd"})
+s, d = call("POST", "/api/v1/me/2fa/disable", admin, body={"password": ADMIN_PW})
 check("2fa disable", s == 200)
-s, d = call("POST", "/api/v1/auth/login", body={"identifier": "admin", "password": os.environ.get("SMOKE_ADMIN_PASSWORD", "Admin#Passw0rd")})
+s, d = call("POST", "/api/v1/auth/login", body={"identifier": "admin", "password": ADMIN_PW})
 check("login back to normal (no challenge)", "access_token" in d, str(d)[:200])
 
 print(f"\n===== M4 SMOKE: {len(PASS)} passed, {len(FAIL)} failed =====")

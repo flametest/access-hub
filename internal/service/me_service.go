@@ -185,6 +185,12 @@ func (s *meServiceImpl) WorkspaceToken(ctx context.Context, userID, accountID, d
 	if err != nil {
 		return nil, verrors.Wrap(err, "find identity")
 	}
+	// A workspace token is real access to a tenant's app. Refuse it until the
+	// identity's address is proven, so an unverified registration (or legacy
+	// binding to one) cannot mint tokens.
+	if !identity.EmailVerified {
+		return nil, verrors.ForbiddenError("verify your email before opening workspaces")
+	}
 	pair, err := s.token.AccountPair(ctx, account, app, identity, device, ip)
 	if err != nil {
 		return nil, err

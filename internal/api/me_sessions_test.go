@@ -117,8 +117,8 @@ func TestMeSessions(t *testing.T) {
 	}
 
 	// ---------- register + second login = two sessions
-	tokenA, sessionA := loginOrRegister("/api/v1/auth/register", "Sessa", "SessaPassw0rd")
-	_, sessionB := loginOrRegister("/api/v1/auth/login", "sessa", "SessaPassw0rd")
+	tokenA, sessionA := loginOrRegister("/api/v1/auth/register", "Sessa", testPassword("sessa"))
+	_, sessionB := loginOrRegister("/api/v1/auth/login", "sessa", testPassword("sessa"))
 	if sessionA == sessionB {
 		t.Fatal("each login must create a distinct session")
 	}
@@ -154,7 +154,7 @@ func TestMeSessions(t *testing.T) {
 	status, _ = doJSON("DELETE", "/api/v1/me/sessions/"+sessionB, tokenA, nil)
 	expectCode(status, 204, nil)
 	// Revoking a session owned by a different identity is 404.
-	_, sessionX := loginOrRegister("/api/v1/auth/register", "Sessx", "SessxPassw0rd")
+	_, sessionX := loginOrRegister("/api/v1/auth/register", "Sessx", testPassword("sessx"))
 	status, _ = doJSON("DELETE", "/api/v1/me/sessions/"+sessionX, tokenA, nil)
 	expectCode(status, 404, nil)
 
@@ -169,8 +169,8 @@ func TestMeSessions(t *testing.T) {
 	}
 
 	// ---------- revoke-others keeps only the presenting session
-	tokenC, sessionC := loginOrRegister("/api/v1/auth/register", "Sessb", "SessbPassw0rd")
-	_, sessionD := loginOrRegister("/api/v1/auth/login", "sessb", "SessbPassw0rd")
+	tokenC, sessionC := loginOrRegister("/api/v1/auth/register", "Sessb", testPassword("sessb"))
+	_, sessionD := loginOrRegister("/api/v1/auth/login", "sessb", testPassword("sessb"))
 
 	status, _ = doJSON("DELETE", "/api/v1/me/sessions", tokenC, nil)
 	expectCode(status, 204, nil)

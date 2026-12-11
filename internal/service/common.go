@@ -132,6 +132,10 @@ const (
 	AuditSocialLinked   = "social_linked"
 	AuditSocialRegister = "social_register"
 	AuditSocialUnlinked = "social_unlinked"
+	// AuditIdentityClaimed marks a mailbox proof taking over a previously
+	// unverified identity, discarding the credentials installed before it.
+	AuditIdentityClaimed  = "identity_claimed"
+	AuditIdentityVerified = "identity_verified"
 	// Internal cluster API (per-app secret, resource self-registration).
 	AuditAppSecretCreated       = "app_secret_created"
 	AuditAppSecretRotated       = "app_secret_rotated"
@@ -210,9 +214,11 @@ type txRepos struct {
 	roleRes     repository.RoleResourceRepo
 	accountRole repository.AccountRoleRepo
 	grants      repository.AccountGrantRepo
-	sessions    repository.SessionRepo
-	invitations repository.InvitationRepo
-	identities  repository.IdentityRepo
+	sessions     repository.SessionRepo
+	invitations  repository.InvitationRepo
+	identities   repository.IdentityRepo
+	oauthRefresh repository.OAuthRefreshTokenRepo
+	totp         repository.TOTPSecretRepo
 }
 
 func newTxRepos(tx *gorm.DB) *txRepos {
@@ -227,11 +233,34 @@ func newTxRepos(tx *gorm.DB) *txRepos {
 		roleRes:     repository.NewRoleResourceRepo(tx),
 		accountRole: repository.NewAccountRoleRepo(tx),
 		grants:      repository.NewAccountGrantRepo(tx),
-		sessions:    repository.NewSessionRepo(tx),
-		invitations: repository.NewInvitationRepo(tx),
-		identities:  repository.NewIdentityRepo(tx),
+		sessions:     repository.NewSessionRepo(tx),
+		invitations:  repository.NewInvitationRepo(tx),
+		identities:   repository.NewIdentityRepo(tx),
+		oauthRefresh: repository.NewOAuthRefreshTokenRepo(tx),
+		totp:         repository.NewTOTPSecretRepo(tx),
 	}
 }
+
+// identityClaimRepos is the repository subset the mailbox-claim transition
+// needs. Both the container and a transaction bundle satisfy it, so a claim
+// can run on the same connection as its caller.
+type identityClaimRepos interface {
+	UserRepo() repository.UserRepo
+	AccountRepo() repository.AccountRepo
+	SessionRepo() repository.SessionRepo
+	OAuthRefreshTokenRepo() repository.OAuthRefreshTokenRepo
+	TOTPSecretRepo() repository.TOTPSecretRepo
+	IdentityRepo() repository.IdentityRepo
+}
+
+func (r *txRepos) UserRepo() repository.UserRepo                   { return r.users }
+func (r *txRepos) AccountRepo() repository.AccountRepo             { return r.accounts }
+func (r *txRepos) SessionRepo() repository.SessionRepo             { return r.sessions }
+func (r *txRepos) OAuthRefreshTokenRepo() repository.OAuthRefreshTokenRepo {
+	return r.oauthRefresh
+}
+func (r *txRepos) TOTPSecretRepo() repository.TOTPSecretRepo { return r.totp }
+func (r *txRepos) IdentityRepo() repository.IdentityRepo     { return r.identities }
 
 // runInTx executes fn with transaction-scoped repositories.
 func runInTx(c container.Container, fn func(r *txRepos) error) error {

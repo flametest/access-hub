@@ -7,6 +7,7 @@ import (
 	"github.com/flametest/access-hub/internal/api/middleware"
 	"github.com/flametest/access-hub/internal/service"
 	"github.com/flametest/access-hub/pkg/dto"
+	"github.com/flametest/vita/verrors"
 	"github.com/labstack/echo/v4"
 )
 
@@ -81,6 +82,22 @@ func (h *Handlers) SendEmailCode(c echo.Context) error {
 		return err
 	}
 	return c.JSON(http.StatusAccepted, map[string]string{"status": "sent"})
+}
+
+// VerifyEmail handles POST /api/v1/auth/email/verify (204).
+func (h *Handlers) VerifyEmail(c echo.Context) error {
+	actx, ok := middleware.AuthOf(c)
+	if !ok {
+		return verrors.UnauthorizedError("authentication required")
+	}
+	req := &dto.VerifyEmailReq{}
+	if err := bindBody(c, req); err != nil {
+		return err
+	}
+	if err := h.Auth.VerifyEmail(c.Request().Context(), actx.UserID, req); err != nil {
+		return err
+	}
+	return c.NoContent(http.StatusNoContent)
 }
 
 // EmailLogin handles POST /api/v1/auth/email/login.

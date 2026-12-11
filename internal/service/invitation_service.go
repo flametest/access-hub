@@ -149,6 +149,12 @@ func (s *invitationServiceImpl) Accept(ctx context.Context, req *dto.AcceptReq, 
 		if normalizeEmail(user.Email) != normalizeEmail(invitation.Email) {
 			return nil, verrors.ForbiddenError("this invitation was sent to a different email address")
 		}
+		// An unverified registration is just a claim on an address. Accepting
+		// an invitation creates a real workspace account, so the address must
+		// have been proven first (email code / reset).
+		if !user.EmailVerified {
+			return nil, verrors.ForbiddenError("verify your email before accepting invitations")
+		}
 		identityID = user.Id
 		if req.NewPassword != "" {
 			if err := password.ValidatePolicy(req.NewPassword); err != nil {

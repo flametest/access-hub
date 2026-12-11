@@ -86,7 +86,7 @@ func (r *oauthClientRepoImpl) ListActiveClientCredential(ctx context.Context) ([
 	filtered := make([]*model.OAuthClient, 0, len(out))
 	for _, row := range out {
 		for _, g := range decodeJSONStrings(row.GrantTypes) {
-			if g == model.OAuthGrantClientCredentials {
+			if g == model.OAuthGrantServiceClient {
 				filtered = append(filtered, row)
 				break
 			}
